@@ -1,6 +1,7 @@
 import { openai } from '@ai-sdk/openai';
 import { Agent } from '@mastra/core/agent';
 import { weatherTool } from '../tools';
+import { createAnswerRelevancyScorer } from '@mastra/evals/scorers/llm';
 
 export const weatherAgent = new Agent({
   name: 'Weather Agent',
@@ -18,4 +19,10 @@ export const weatherAgent = new Agent({
 `,
   model: openai('gpt-4o'),
   tools: { weatherTool },
+  scorers: {
+    relevancy: {
+      scorer: createAnswerRelevancyScorer({ model: openai('gpt-4o-mini') }),
+      sampling: { type: 'ratio', rate: 1 },
+    },
+  },
 });
