@@ -1,5 +1,8 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
+import { openai } from '@ai-sdk/openai';
+import { Agent } from '@mastra/core/agent';
+import { Memory } from '@mastra/memory';
 
 interface GeocodingResponse {
   results: {
@@ -100,3 +103,94 @@ function getWeatherCondition(code: number): string {
   };
   return conditions[code] || 'Unknown';
 }
+
+// In-memory session store for pre-fetched weather per session id.
+type CurrentWeather = {
+  temperature: number;
+  feelsLike: number;
+  humidity: number;
+  windSpeed: number;
+  windGust: number;
+  conditions: string;
+  location: string;
+};
+
+const sessionStore = new Map<string, CurrentWeather>();
+
+// Lightweight planning agent to combine weather and user preferences into a plan.
+const plannerAgent = new Agent({
+  name: 'Planner Agent',
+  model: 'openai/gpt-4o' as any,
+  instructions: `
+        You are a helpful local activities planner. Given the current weather and a user's activity preferences,
+        produce a concise, practical plan for today. Always:
+        - Start with a brief weather summary (temperature, feels like, conditions, wind info)
+        - Then suggest 3-5 specific activities tailored to the preferences and weather
+        - Include indoor backups if precipitation or wind make outdoor options risky
+        - Use clear bullet points and specific timing suggestions
+      `,
+  memory: new Memory({ options: { lastMessages: 8 } }),
+});
+
+export const startDayPlanTool = createTool({
+  id: 'start-day-plan',
+  description: 'Prefetch weather for a location and prompt user for activity preferences',
+  inputSchema: z.object({
+    location: z.string().describe('City name'),
+  }),
+  outputSchema: z.object({
+    sessionId: z.string(),
+    prompt: z.string(),
+  }),
+  execute: async ({ context }) => {
+    const weather = await getWeather(context.location);
+    const sessionId = globalThis.crypto?.randomUUID?.() ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    sessionStore.set(sessionId, weather);
+    return {
+      sessionId,
+      prompt: `Great — planning for ${weather.location}. What kinds of activities do you like for today? (e.g., hiking, museums, cafes, live music)`
+    };
+  },
+});
+
+export const finishDayPlanTool = createTool({
+  id: 'finish-day-plan',
+  description: 'Combine stored weather with user preferences to produce a day plan',
+  inputSchema: z.object({
+    sessionId: z.string(),
+    preferences: z.string().describe('User activity preferences'),
+  }),
+  outputSchema: z.object({
+    plan: z.string(),
+    location: z.string(),
+  }),
+  execute: async ({ context }) => {
+    const weather = sessionStore.get(context.sessionId);
+    if (!weather) {
+      throw new Error('Invalid or expired sessionId. Please restart planning.');
+    }
+
+    const prompt = `Weather for ${weather.location} (now):\n` +
+      `- Conditions: ${weather.conditions}\n` +
+      `- Temperature: ${weather.temperature}°C (feels like ${weather.feelsLike}°C)\n` +
+      `- Humidity: ${weather.humidity}%\n` +
+      `- Wind: ${weather.windSpeed} km/h (gusts ${weather.windGust} km/h)\n\n` +
+      `User preferences: ${context.preferences}\n\n` +
+      `Create a practical plan for today that follows the instructions.`;
+
+    const stream = await plannerAgent.stream([{ role: 'user', content: prompt }]);
+    let plan = '';
+    for await (const chunk of stream.textStream) {
+      process.stdout.write(chunk);
+      plan += chunk;
+    }
+
+    // Clean up session after use
+    sessionStore.delete(context.sessionId);
+
+    return { plan, location: weather.location };
+  },
+});
+
+export type { CurrentWeather };
+export { sessionStore };

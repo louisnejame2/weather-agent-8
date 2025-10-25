@@ -2,8 +2,9 @@ import { openai } from '@ai-sdk/openai';
 import { Agent } from '@mastra/core/agent';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
+import { Memory } from '@mastra/memory';
 
-const llm = openai('gpt-4o');
+const llm = 'openai/gpt-4o' as any;
 
 const agent = new Agent({
   name: 'Weather Agent',
@@ -188,3 +189,84 @@ const weatherWorkflow = createWorkflow({
 weatherWorkflow.commit();
 
 export { weatherWorkflow };
+
+// New: simple planner workflow that takes current weather and user preferences
+// and produces a concise day plan including the weather summary.
+
+const plannerAgent = new Agent({
+  name: 'Activities Planner Agent',
+  model: llm,
+  instructions: `
+        You are a helpful local activities planner. Given the current weather and a user's activity preferences,
+        produce a concise, practical plan for today. Always:
+        - Start with a brief weather summary (temperature, feels like, conditions, wind info)
+        - Then suggest 3-5 specific activities tailored to the preferences and weather
+        - Include indoor backups if precipitation or wind make outdoor options risky
+        - Use clear bullet points and specific timing suggestions
+      `,
+  memory: new Memory({
+    options: { lastMessages: 10 },
+  }),
+});
+
+const currentWeatherSchema = z.object({
+  temperature: z.number(),
+  feelsLike: z.number(),
+  humidity: z.number(),
+  windSpeed: z.number(),
+  windGust: z.number(),
+  conditions: z.string(),
+  location: z.string(),
+});
+
+const planFromCurrentWeather = createStep({
+  id: 'plan-from-current-weather',
+  description: 'Create a plan based on current weather and preferences',
+  inputSchema: z.object({
+    weather: currentWeatherSchema,
+    preferences: z.string().describe('User activity preferences'),
+  }),
+  outputSchema: z.object({
+    plan: z.string(),
+  }),
+  execute: async ({ inputData }) => {
+    if (!inputData) throw new Error('Input data not found');
+
+    const { weather, preferences } = inputData;
+    const prompt = `Weather for ${weather.location} (now):\n` +
+      `- Conditions: ${weather.conditions}\n` +
+      `- Temperature: ${weather.temperature}°C (feels like ${weather.feelsLike}°C)\n` +
+      `- Humidity: ${weather.humidity}%\n` +
+      `- Wind: ${weather.windSpeed} km/h (gusts ${weather.windGust} km/h)\n\n` +
+      `User preferences: ${preferences}\n\n` +
+      `Create a practical plan for today that follows the instructions.`;
+
+    const response = await plannerAgent.stream([
+      { role: 'user', content: prompt },
+    ]);
+
+    let planText = '';
+    for await (const chunk of response.textStream) {
+      process.stdout.write(chunk);
+      planText += chunk;
+    }
+
+    return { plan: planText };
+  },
+});
+
+const planDayWorkflow = createWorkflow({
+  id: 'plan-day-workflow',
+  inputSchema: z.object({
+    weather: currentWeatherSchema,
+    preferences: z.string(),
+  }),
+  outputSchema: z.object({
+    plan: z.string(),
+  }),
+})
+  .then(planFromCurrentWeather);
+
+planDayWorkflow.commit();
+
+export { planDayWorkflow };

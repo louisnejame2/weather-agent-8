@@ -3,7 +3,6 @@ import { PinoLogger } from '@mastra/loggers';
 import { weatherWorkflow } from './workflows';
 import { weatherAgent } from './agents';
 import { createAnswerRelevancyScorer } from '@mastra/evals/scorers/llm';
-import { openai } from '@ai-sdk/openai';
 import { LibSQLStore } from '@mastra/libsql';
 
 const storage = new LibSQLStore({
@@ -14,7 +13,7 @@ export const mastra = new Mastra({
   workflows: { weatherWorkflow },
   agents: { weatherAgent },
   scorers: {
-    answerRelevancy: createAnswerRelevancyScorer({ model: openai('gpt-4o-mini') }),
+    answerRelevancy: createAnswerRelevancyScorer({ model: 'openai/gpt-4o-mini' as any }),
   },
   storage,
   logger: new PinoLogger({
